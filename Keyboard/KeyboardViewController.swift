@@ -25,12 +25,15 @@ private func makeLabel(_ t: String) -> UILabel {
     l.text = t
     l.font = UIFont.systemFont(ofSize: 13, weight: .medium)
     l.textColor = .label
+    l.adjustsFontSizeToFitWidth = true
+    l.minimumScaleFactor = 0.7
     return l
 }
 
 final class KeyboardViewController: UIInputViewController {
 
     private enum Page { case alpha, num, sym }
+    private enum Kind { case alpha, num, other }
 
     private struct Spec {
         let view: KeyView
@@ -43,40 +46,54 @@ final class KeyboardViewController: UIInputViewController {
     private let st = KBSettings.shared
 
     private let topBar: CGFloat = 32
-    private let panelHeight: CGFloat = 108
+    private let rowH: CGFloat = 32
+    private let panelHeight: CGFloat = 198
     private let hGap: CGFloat = 6
-    private let vGap: CGFloat = 9
+    private let vGap: CGFloat = 11
 
     private var page: Page = .alpha
     private var cols = 20
     private var specs: [Spec] = []
     private var heightC: NSLayoutConstraint!
+    private var countA = 0
+    private var countN = 0
 
     private let grid = GridView()
     private let panel = UIView()
     private var toggleKey: KeyView!
+
+    private let alphaLabel = makeLabel("AutoAlpha")
+    private let numLabel = makeLabel("AutoNum")
+    private let dropALabel = makeLabel("DropAlpha")
+    private let dropNLabel = makeLabel("DropNum")
+    private let delayLabel = makeLabel("Delay")
+    private let heightLabel = makeLabel("Height")
+    private let themeLabel = makeLabel("Theme")
+    private let limitAValue = makeLabel("5")
+    private let limitNValue = makeLabel("5")
+    private let delayValue = makeLabel("0 ms")
+    private let swAlpha = UISwitch()
+    private let swNum = UISwitch()
+    private let swDropA = UISwitch()
+    private let swDropN = UISwitch()
+    private let limitASlider = UISlider()
+    private let limitNSlider = UISlider()
+    private let delaySlider = UISlider()
+    private let heightSlider = UISlider()
+    private let themeSeg = UISegmentedControl(items: ["Light", "Dark", "Auto"])
+
     private let lockView = UIView()
     private let lockLabel = UILabel()
     private var lockGlobe: KeyView!
     private var lockCopy: KeyView!
     private var lockRefresh: KeyView!
 
-    private let alphaLabel = makeLabel("AutoAlpha")
-    private let numLabel = makeLabel("AutoNum")
-    private let delayLabel = makeLabel("Delay")
-    private let heightLabel = makeLabel("Height")
-    private let delayValue = makeLabel("0 ms")
-    private let swAlpha = UISwitch()
-    private let swNum = UISwitch()
-    private let delaySlider = UISlider()
-    private let heightSlider = UISlider()
+    // MARK: - Setup
 
-        override func viewWillAppear(_ animated: Bool) {
+    override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         refreshLock(force: true)
     }
-
-    // MARK: - Setup
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -103,25 +120,42 @@ final class KeyboardViewController: UIInputViewController {
 
         buildPage()
         updateHeight()
+        applyTheme()
     }
 
     private func setupPanel() {
-        panel.addSubview(alphaLabel)
-        panel.addSubview(numLabel)
-        panel.addSubview(delayLabel)
-        panel.addSubview(heightLabel)
-        panel.addSubview(delayValue)
-        panel.addSubview(swAlpha)
-        panel.addSubview(swNum)
-        panel.addSubview(delaySlider)
-        panel.addSubview(heightSlider)
+        let all: [UIView] = [
+            alphaLabel, numLabel, dropALabel, dropNLabel, delayLabel, heightLabel, themeLabel,
+            limitAValue, limitNValue, delayValue,
+            swAlpha, swNum, swDropA, swDropN,
+            limitASlider, limitNSlider, delaySlider, heightSlider, themeSeg
+        ]
+        for v in all { panel.addSubview(v) }
 
+        limitAValue.textAlignment = .right
+        limitNValue.textAlignment = .right
         delayValue.textAlignment = .right
 
         swAlpha.isOn = st.autoAlpha
         swNum.isOn = st.autoNum
+        swDropA.isOn = st.dropAlpha
+        swDropN.isOn = st.dropNum
         swAlpha.addTarget(self, action: #selector(alphaChanged), for: .valueChanged)
         swNum.addTarget(self, action: #selector(numChanged), for: .valueChanged)
+        swDropA.addTarget(self, action: #selector(dropAChanged), for: .valueChanged)
+        swDropN.addTarget(self, action: #selector(dropNChanged), for: .valueChanged)
+
+        limitASlider.minimumValue = 1
+        limitASlider.maximumValue = 10
+        limitASlider.value = Float(st.limitAlpha)
+        limitAValue.text = "\(st.limitAlpha)"
+        limitASlider.addTarget(self, action: #selector(limitAChanged), for: .valueChanged)
+
+        limitNSlider.minimumValue = 1
+        limitNSlider.maximumValue = 10
+        limitNSlider.value = Float(st.limitNum)
+        limitNValue.text = "\(st.limitNum)"
+        limitNSlider.addTarget(self, action: #selector(limitNChanged), for: .valueChanged)
 
         delaySlider.minimumValue = 0
         delaySlider.maximumValue = 500
@@ -133,12 +167,38 @@ final class KeyboardViewController: UIInputViewController {
         heightSlider.maximumValue = 64
         heightSlider.value = Float(st.keyHeight)
         heightSlider.addTarget(self, action: #selector(heightChanged), for: .valueChanged)
+
+        themeSeg.selectedSegmentIndex = st.theme
+        themeSeg.addTarget(self, action: #selector(themeChanged), for: .valueChanged)
     }
 
     // MARK: - Panel actions
 
-    @objc private func alphaChanged() { st.autoAlpha = swAlpha.isOn }
-    @objc private func numChanged() { st.autoNum = swNum.isOn }
+    private func resetCounts() {
+        countA = 0
+        countN = 0
+    }
+
+    @objc private func alphaChanged() { st.autoAlpha = swAlpha.isOn; resetCounts() }
+    @objc private func numChanged() { st.autoNum = swNum.isOn; resetCounts() }
+    @objc private func dropAChanged() { st.dropAlpha = swDropA.isOn; resetCounts() }
+    @objc private func dropNChanged() { st.dropNum = swDropN.isOn; resetCounts() }
+
+    @objc private func limitAChanged() {
+        let v = Int(limitASlider.value.rounded())
+        limitASlider.value = Float(v)
+        st.limitAlpha = v
+        limitAValue.text = "\(v)"
+        resetCounts()
+    }
+
+    @objc private func limitNChanged() {
+        let v = Int(limitNSlider.value.rounded())
+        limitNSlider.value = Float(v)
+        st.limitNum = v
+        limitNValue.text = "\(v)"
+        resetCounts()
+    }
 
     @objc private func delayChanged() {
         let v = Int(delaySlider.value.rounded())
@@ -150,6 +210,21 @@ final class KeyboardViewController: UIInputViewController {
         st.keyHeight = CGFloat(heightSlider.value)
         updateHeight()
         view.setNeedsLayout()
+    }
+
+    @objc private func themeChanged() {
+        st.theme = themeSeg.selectedSegmentIndex
+        applyTheme()
+    }
+
+    private func applyTheme() {
+        let s: UIUserInterfaceStyle
+        switch st.theme {
+        case 0: s = .light
+        case 1: s = .dark
+        default: s = .unspecified
+        }
+        view.overrideUserInterfaceStyle = s
     }
 
     private func togglePanel() {
@@ -169,7 +244,6 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-                layoutLock()
         let W = view.bounds.width
 
         toggleKey.frame = CGRect(x: 6, y: 3, width: 36, height: 26)
@@ -194,21 +268,39 @@ final class KeyboardViewController: UIInputViewController {
             let h = CGFloat(s.rs) * kh + CGFloat(s.rs - 1) * vGap
             s.view.frame = CGRect(x: x, y: yy, width: w, height: h)
         }
+
+        layoutLock()
     }
 
     private func layoutPanel(_ W: CGFloat) {
-        let rowH: CGFloat = 36
-        alphaLabel.frame = CGRect(x: 8, y: 2, width: 80, height: rowH - 4)
-        swAlpha.center = CGPoint(x: 90 + 25.5, y: rowH / 2)
-        numLabel.frame = CGRect(x: W / 2 + 4, y: 2, width: 80, height: rowH - 4)
-        swNum.center = CGPoint(x: W / 2 + 4 + 80 + 25.5, y: rowH / 2)
+        let r = rowH
+        let lw: CGFloat = 76
+        let sx: CGFloat = 8 + lw
 
-        delayLabel.frame = CGRect(x: 8, y: rowH + 2, width: 50, height: rowH - 4)
-        delaySlider.frame = CGRect(x: 60, y: rowH, width: W - 60 - 70, height: rowH)
-        delayValue.frame = CGRect(x: W - 66, y: rowH + 2, width: 60, height: rowH - 4)
+        alphaLabel.frame = CGRect(x: 8, y: 0, width: lw, height: r)
+        swAlpha.center = CGPoint(x: sx + 25.5, y: r / 2)
+        numLabel.frame = CGRect(x: W / 2 + 4, y: 0, width: 66, height: r)
+        swNum.center = CGPoint(x: W / 2 + 4 + 66 + 25.5, y: r / 2)
 
-        heightLabel.frame = CGRect(x: 8, y: 2 * rowH + 2, width: 50, height: rowH - 4)
-        heightSlider.frame = CGRect(x: 60, y: 2 * rowH, width: W - 60 - 16, height: rowH)
+        dropALabel.frame = CGRect(x: 8, y: r, width: lw, height: r)
+        swDropA.center = CGPoint(x: sx + 25.5, y: r + r / 2)
+        limitASlider.frame = CGRect(x: sx + 58, y: r, width: W - (sx + 58) - 44, height: r)
+        limitAValue.frame = CGRect(x: W - 40, y: r, width: 32, height: r)
+
+        dropNLabel.frame = CGRect(x: 8, y: 2 * r, width: lw, height: r)
+        swDropN.center = CGPoint(x: sx + 25.5, y: 2 * r + r / 2)
+        limitNSlider.frame = CGRect(x: sx + 58, y: 2 * r, width: W - (sx + 58) - 44, height: r)
+        limitNValue.frame = CGRect(x: W - 40, y: 2 * r, width: 32, height: r)
+
+        delayLabel.frame = CGRect(x: 8, y: 3 * r, width: lw, height: r)
+        delaySlider.frame = CGRect(x: sx, y: 3 * r, width: W - sx - 66, height: r)
+        delayValue.frame = CGRect(x: W - 62, y: 3 * r, width: 54, height: r)
+
+        heightLabel.frame = CGRect(x: 8, y: 4 * r, width: lw, height: r)
+        heightSlider.frame = CGRect(x: sx, y: 4 * r, width: W - sx - 12, height: r)
+
+        themeLabel.frame = CGRect(x: 8, y: 5 * r, width: lw, height: r)
+        themeSeg.frame = CGRect(x: sx, y: 5 * r + 2, width: W - sx - 12, height: r - 4)
     }
 
     // MARK: - Pages
@@ -289,8 +381,7 @@ final class KeyboardViewController: UIInputViewController {
     private func letterKey(_ ch: String) -> KeyView {
         let k = KeyView(title: ch, style: .letter)
         k.onDown = { [weak self] in
-            guard let self = self else { return }
-            self.typeChar(ch, auto: self.st.autoAlpha)
+            self?.typeChar(ch, kind: .alpha)
         }
         return k
     }
@@ -298,15 +389,16 @@ final class KeyboardViewController: UIInputViewController {
     private func digitKey(_ ch: String) -> KeyView {
         let k = KeyView(title: ch, style: .letter)
         k.onDown = { [weak self] in
-            guard let self = self else { return }
-            self.typeChar(ch, auto: self.st.autoNum)
+            self?.typeChar(ch, kind: .num)
         }
         return k
     }
 
     private func symbolKey(_ ch: String, label: String? = nil) -> KeyView {
         let k = KeyView(title: label ?? ch, style: .letter)
-        k.onDown = { [weak self] in self?.typeChar(ch, auto: false) }
+        k.onDown = { [weak self] in
+            self?.typeChar(ch, kind: .other)
+        }
         return k
     }
 
@@ -324,9 +416,12 @@ final class KeyboardViewController: UIInputViewController {
 
     private func eraseKey() -> KeyView {
         let k = KeyView(title: "", symbol: "delete.left", style: .special)
-        k.onDown = { [weak self] in self?.textDocumentProxy.deleteBackward() }
+        k.onDown = { [weak self] in self?.eraseOne() }
         k.longPressDuration = 0.6
-        k.onLongPress = { [weak self] in self?.clearAll() }
+        k.onLongPress = { [weak self] in
+            self?.resetCounts()
+            self?.clearAll()
+        }
         return k
     }
 
@@ -338,7 +433,10 @@ final class KeyboardViewController: UIInputViewController {
 
     private func sendKey() -> KeyView {
         let k = KeyView(title: "Send", style: .accent)
-        k.onDown = { [weak self] in self?.textDocumentProxy.insertText("\n") }
+        k.onDown = { [weak self] in
+            self?.resetCounts()
+            self?.textDocumentProxy.insertText("\n")
+        }
         return k
     }
 
@@ -350,18 +448,52 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - Typing
 
-    private func typeChar(_ c: String, auto: Bool) {
-        let p = textDocumentProxy
-        p.insertText(c)
-        guard auto else { return }
+    private func typeChar(_ c: String, kind: Kind) {
+        textDocumentProxy.insertText(c)
+        var shouldSend = false
+        switch kind {
+        case .alpha:
+            if st.dropAlpha {
+                countA += 1
+                if countA >= st.limitAlpha { shouldSend = true }
+            } else if st.autoAlpha {
+                shouldSend = true
+            }
+        case .num:
+            if st.dropNum {
+                countN += 1
+                if countN >= st.limitNum { shouldSend = true }
+            } else if st.autoNum {
+                shouldSend = true
+            }
+        case .other:
+            break
+        }
+        if shouldSend { fireSend() }
+    }
+
+    private func fireSend() {
+        resetCounts()
         let d = st.delayMs
         if d <= 0 {
-            p.insertText("\n")
+            textDocumentProxy.insertText("\n")
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(d)) { [weak self] in
                 self?.textDocumentProxy.insertText("\n")
             }
         }
+    }
+
+    private func eraseOne() {
+        let p = textDocumentProxy
+        if let last = p.documentContextBeforeInput?.last {
+            if last.isLetter {
+                if countA > 0 { countA -= 1 }
+            } else if last.isNumber {
+                if countN > 0 { countN -= 1 }
+            }
+        }
+        p.deleteBackward()
     }
 
     private func clearAll() {
@@ -383,7 +515,6 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 }
-
 
 extension KeyboardViewController {
 
