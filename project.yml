@@ -36,7 +36,7 @@ targets:
           NSExtensionAttributes:
             IsASCIICapable: true
             PrimaryLanguage: en-US
-            RequestsOpenAccess: false
+            RequestsOpenAccess: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yallakb.app.keyboard
