@@ -1,0 +1,373 @@
+import UIKit
+
+final class GridView: UIView {
+    var keys: [KeyView] = []
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if isHidden || !isUserInteractionEnabled { return nil }
+        if !bounds.contains(point) { return nil }
+        var best: KeyView? = nil
+        var bestD = CGFloat.greatestFiniteMagnitude
+        for k in keys {
+            let f = k.frame
+            let dx = max(f.minX - point.x, 0, point.x - f.maxX)
+            let dy = max(f.minY - point.y, 0, point.y - f.maxY)
+            let d = (dx * dx + dy * dy).squareRoot()
+            if d < bestD { bestD = d; best = k }
+        }
+        if let b = best, bestD <= 14 { return b }
+        return nil
+    }
+}
+
+private func makeLabel(_ t: String) -> UILabel {
+    let l = UILabel()
+    l.text = t
+    l.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+    l.textColor = .label
+    return l
+}
+
+final class KeyboardViewController: UIInputViewController {
+
+    private enum Page { case alpha, num, sym }
+
+    private struct Spec {
+        let view: KeyView
+        let col: Int
+        let row: Int
+        let cs: Int
+        let rs: Int
+    }
+
+    private let st = KBSettings.shared
+
+    private let topBar: CGFloat = 32
+    private let panelHeight: CGFloat = 108
+    private let hGap: CGFloat = 6
+    private let vGap: CGFloat = 9
+
+    private var page: Page = .alpha
+    private var cols = 20
+    private var specs: [Spec] = []
+    private var heightC: NSLayoutConstraint!
+
+    private let grid = GridView()
+    private let panel = UIView()
+    private var toggleKey: KeyView!
+
+    private let alphaLabel = makeLabel("AutoAlpha")
+    private let numLabel = makeLabel("AutoNum")
+    private let delayLabel = makeLabel("Delay")
+    private let heightLabel = makeLabel("Height")
+    private let delayValue = makeLabel("0 ms")
+    private let swAlpha = UISwitch()
+    private let swNum = UISwitch()
+    private let delaySlider = UISlider()
+    private let heightSlider = UISlider()
+
+    // MARK: - Setup
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        view.backgroundColor = UIColor {
+            $0.userInterfaceStyle == .dark
+                ? UIColor(white: 0.12, alpha: 1)
+                : UIColor(red: 0.82, green: 0.84, blue: 0.86, alpha: 1)
+        }
+
+        setupPanel()
+        view.addSubview(panel)
+        view.addSubview(grid)
+
+        toggleKey = KeyView(title: "", symbol: "slider.horizontal.3", style: .special)
+        toggleKey.isActive = st.panelOpen
+        toggleKey.onDown = { [weak self] in self?.togglePanel() }
+        view.addSubview(toggleKey)
+
+        heightC = view.heightAnchor.constraint(equalToConstant: 250)
+        heightC.priority = UILayoutPriority(999)
+        heightC.isActive = true
+
+        buildPage()
+        updateHeight()
+    }
+
+    private func setupPanel() {
+        panel.addSubview(alphaLabel)
+        panel.addSubview(numLabel)
+        panel.addSubview(delayLabel)
+        panel.addSubview(heightLabel)
+        panel.addSubview(delayValue)
+        panel.addSubview(swAlpha)
+        panel.addSubview(swNum)
+        panel.addSubview(delaySlider)
+        panel.addSubview(heightSlider)
+
+        delayValue.textAlignment = .right
+
+        swAlpha.isOn = st.autoAlpha
+        swNum.isOn = st.autoNum
+        swAlpha.addTarget(self, action: #selector(alphaChanged), for: .valueChanged)
+        swNum.addTarget(self, action: #selector(numChanged), for: .valueChanged)
+
+        delaySlider.minimumValue = 0
+        delaySlider.maximumValue = 500
+        delaySlider.value = Float(st.delayMs)
+        delayValue.text = "\(st.delayMs) ms"
+        delaySlider.addTarget(self, action: #selector(delayChanged), for: .valueChanged)
+
+        heightSlider.minimumValue = 34
+        heightSlider.maximumValue = 64
+        heightSlider.value = Float(st.keyHeight)
+        heightSlider.addTarget(self, action: #selector(heightChanged), for: .valueChanged)
+    }
+
+    // MARK: - Panel actions
+
+    @objc private func alphaChanged() { st.autoAlpha = swAlpha.isOn }
+    @objc private func numChanged() { st.autoNum = swNum.isOn }
+
+    @objc private func delayChanged() {
+        let v = Int(delaySlider.value.rounded())
+        st.delayMs = v
+        delayValue.text = "\(v) ms"
+    }
+
+    @objc private func heightChanged() {
+        st.keyHeight = CGFloat(heightSlider.value)
+        updateHeight()
+        view.setNeedsLayout()
+    }
+
+    private func togglePanel() {
+        st.panelOpen.toggle()
+        toggleKey.isActive = st.panelOpen
+        updateHeight()
+        view.setNeedsLayout()
+    }
+
+    private func updateHeight() {
+        let p: CGFloat = st.panelOpen ? panelHeight : 0
+        let g = 4 * st.keyHeight + 3 * vGap + 6
+        heightC.constant = topBar + p + g
+    }
+
+    // MARK: - Layout
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let W = view.bounds.width
+
+        toggleKey.frame = CGRect(x: 6, y: 3, width: 36, height: 26)
+
+        var y = topBar
+        panel.isHidden = !st.panelOpen
+        if st.panelOpen {
+            panel.frame = CGRect(x: 0, y: y, width: W, height: panelHeight)
+            layoutPanel(W)
+            y += panelHeight
+        }
+
+        let kh = st.keyHeight
+        grid.frame = CGRect(x: 0, y: y, width: W, height: 4 * kh + 3 * vGap + 6)
+
+        let m: CGFloat = 3
+        let unit = (W - 2 * m) / CGFloat(cols)
+        for s in specs {
+            let x = m + CGFloat(s.col) * unit + hGap / 2
+            let w = CGFloat(s.cs) * unit - hGap
+            let yy = CGFloat(s.row) * (kh + vGap)
+            let h = CGFloat(s.rs) * kh + CGFloat(s.rs - 1) * vGap
+            s.view.frame = CGRect(x: x, y: yy, width: w, height: h)
+        }
+    }
+
+    private func layoutPanel(_ W: CGFloat) {
+        let rowH: CGFloat = 36
+        alphaLabel.frame = CGRect(x: 8, y: 2, width: 80, height: rowH - 4)
+        swAlpha.center = CGPoint(x: 90 + 25.5, y: rowH / 2)
+        numLabel.frame = CGRect(x: W / 2 + 4, y: 2, width: 80, height: rowH - 4)
+        swNum.center = CGPoint(x: W / 2 + 4 + 80 + 25.5, y: rowH / 2)
+
+        delayLabel.frame = CGRect(x: 8, y: rowH + 2, width: 50, height: rowH - 4)
+        delaySlider.frame = CGRect(x: 60, y: rowH, width: W - 60 - 70, height: rowH)
+        delayValue.frame = CGRect(x: W - 66, y: rowH + 2, width: 60, height: rowH - 4)
+
+        heightLabel.frame = CGRect(x: 8, y: 2 * rowH + 2, width: 50, height: rowH - 4)
+        heightSlider.frame = CGRect(x: 60, y: 2 * rowH, width: W - 60 - 16, height: rowH)
+    }
+
+    // MARK: - Pages
+
+    private func add(_ v: KeyView, _ col: Int, _ row: Int, _ cs: Int, _ rs: Int = 1) {
+        specs.append(Spec(view: v, col: col, row: row, cs: cs, rs: rs))
+    }
+
+    private func buildPage() {
+        for s in specs { s.view.removeFromSuperview() }
+        specs = []
+
+        switch page {
+        case .alpha:
+            cols = 20
+            let r1 = Array("QWERTYUIOP").map { String($0) }
+            let r2 = Array("ASDFGHJKL").map { String($0) }
+            let r3 = Array("ZXCVBNM").map { String($0) }
+            for (i, c) in r1.enumerated() { add(letterKey(c), i * 2, 0, 2) }
+            for (i, c) in r2.enumerated() { add(letterKey(c), 1 + i * 2, 1, 2) }
+            for (i, c) in r3.enumerated() { add(letterKey(c), 3 + i * 2, 2, 2) }
+            add(eraseKey(), 17, 2, 3)
+            add(pageKey("123", .num), 0, 3, 4)
+            add(globeKey(), 4, 3, 3)
+            add(spaceKey(), 7, 3, 9)
+            add(sendKey(), 16, 3, 4)
+
+        case .num:
+            cols = 5
+            add(symbolKey(","), 0, 0, 1)
+            add(digitKey("1"), 1, 0, 1)
+            add(digitKey("2"), 2, 0, 1)
+            add(digitKey("3"), 3, 0, 1)
+            add(eraseKey(), 4, 0, 1, 2)
+            add(pageKey("#@$", .sym), 0, 1, 1)
+            add(digitKey("4"), 1, 1, 1)
+            add(digitKey("5"), 2, 1, 1)
+            add(digitKey("6"), 3, 1, 1)
+            add(pageKey("ABC", .alpha), 0, 2, 1)
+            add(digitKey("7"), 1, 2, 1)
+            add(digitKey("8"), 2, 2, 1)
+            add(digitKey("9"), 3, 2, 1)
+            add(sendKey(), 4, 2, 1, 2)
+            add(globeKey(), 0, 3, 1)
+            add(symbolKey(".", label: ".,:"), 1, 3, 1)
+            add(digitKey("0"), 2, 3, 1)
+            add(spaceKey(), 3, 3, 1)
+
+        case .sym:
+            cols = 5
+            add(symbolKey(","), 0, 0, 1)
+            add(symbolKey("#"), 1, 0, 1)
+            add(symbolKey("@"), 2, 0, 1)
+            add(symbolKey("$"), 3, 0, 1)
+            add(eraseKey(), 4, 0, 1, 2)
+            add(pageKey("123", .num), 0, 1, 1)
+            add(symbolKey("%"), 1, 1, 1)
+            add(symbolKey("&"), 2, 1, 1)
+            add(symbolKey("*"), 3, 1, 1)
+            add(pageKey("ABC", .alpha), 0, 2, 1)
+            add(symbolKey("("), 1, 2, 1)
+            add(symbolKey(")"), 2, 2, 1)
+            add(symbolKey("!"), 3, 2, 1)
+            add(sendKey(), 4, 2, 1, 2)
+            add(globeKey(), 0, 3, 1)
+            add(symbolKey(":"), 1, 3, 1)
+            add(symbolKey("?"), 2, 3, 1)
+            add(spaceKey(), 3, 3, 1)
+        }
+
+        for s in specs { grid.addSubview(s.view) }
+        grid.keys = specs.map { $0.view }
+        view.setNeedsLayout()
+    }
+
+    // MARK: - Key factories
+
+    private func letterKey(_ ch: String) -> KeyView {
+        let k = KeyView(title: ch, style: .letter)
+        k.onDown = { [weak self] in
+            guard let self = self else { return }
+            self.typeChar(ch, auto: self.st.autoAlpha)
+        }
+        return k
+    }
+
+    private func digitKey(_ ch: String) -> KeyView {
+        let k = KeyView(title: ch, style: .letter)
+        k.onDown = { [weak self] in
+            guard let self = self else { return }
+            self.typeChar(ch, auto: self.st.autoNum)
+        }
+        return k
+    }
+
+    private func symbolKey(_ ch: String, label: String? = nil) -> KeyView {
+        let k = KeyView(title: label ?? ch, style: .letter)
+        k.onDown = { [weak self] in self?.typeChar(ch, auto: false) }
+        return k
+    }
+
+    private func pageKey(_ title: String, _ target: Page) -> KeyView {
+        let k = KeyView(title: title, style: .special)
+        k.onDown = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.page = target
+                self.buildPage()
+            }
+        }
+        return k
+    }
+
+    private func eraseKey() -> KeyView {
+        let k = KeyView(title: "", symbol: "delete.left", style: .special)
+        k.onDown = { [weak self] in self?.textDocumentProxy.deleteBackward() }
+        k.longPressDuration = 0.6
+        k.onLongPress = { [weak self] in self?.clearAll() }
+        return k
+    }
+
+    private func spaceKey() -> KeyView {
+        let k = KeyView(title: "space", style: .letter)
+        k.onDown = { [weak self] in self?.textDocumentProxy.insertText(" ") }
+        return k
+    }
+
+    private func sendKey() -> KeyView {
+        let k = KeyView(title: "Send", style: .accent)
+        k.onDown = { [weak self] in self?.textDocumentProxy.insertText("\n") }
+        return k
+    }
+
+    private func globeKey() -> KeyView {
+        let k = KeyView(title: "", symbol: "globe", style: .special)
+        k.onDown = { [weak self] in self?.advanceToNextInputMode() }
+        return k
+    }
+
+    // MARK: - Typing
+
+    private func typeChar(_ c: String, auto: Bool) {
+        let p = textDocumentProxy
+        p.insertText(c)
+        guard auto else { return }
+        let d = st.delayMs
+        if d <= 0 {
+            p.insertText("\n")
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(d)) { [weak self] in
+                self?.textDocumentProxy.insertText("\n")
+            }
+        }
+    }
+
+    private func clearAll() {
+        let p = textDocumentProxy
+        if let after = p.documentContextAfterInput, !after.isEmpty {
+            p.adjustTextPosition(byCharacterOffset: after.count)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.deleteAllBefore()
+        }
+    }
+
+    private func deleteAllBefore() {
+        let p = textDocumentProxy
+        var n = 0
+        while n < 40, let b = p.documentContextBeforeInput, !b.isEmpty {
+            for _ in 0..<b.count { p.deleteBackward() }
+            n += 1
+        }
+    }
+}
