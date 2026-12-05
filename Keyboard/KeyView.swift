@@ -19,13 +19,16 @@ final class KeyView: UIView {
         self.style = style
         super.init(frame: .zero)
         layer.cornerRadius = 5
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+        layer.shadowOpacity = 1
+        layer.shadowRadius = 0
         isMultipleTouchEnabled = false
 
         label.text = title
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.5
-        label.font = UIFont.systemFont(ofSize: style == .letter ? 22 : 16)
+        label.font = UIFont.systemFont(ofSize: style == .letter ? 23 : 16)
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
@@ -52,28 +55,40 @@ final class KeyView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not used") }
 
-    private func dyn(_ l: UIColor, _ d: UIColor) -> UIColor {
-        return UIColor { $0.userInterfaceStyle == .dark ? d : l }
-    }
-
     private func updateColors() {
+        let dark = traitCollection.userInterfaceStyle == .dark
         let bg: UIColor
-        var fg: UIColor = .label
+        var fg: UIColor = dark ? .white : .black
+        var shadow: UIColor = dark
+            ? UIColor(white: 0, alpha: 0.55)
+            : UIColor(red: 0.54, green: 0.54, blue: 0.55, alpha: 1)
+
         if style == .accent || isActive {
-            bg = pressed ? UIColor.systemBlue.withAlphaComponent(0.7) : UIColor.systemBlue
+            bg = pressed ? UIColor.systemBlue.withAlphaComponent(0.75) : UIColor.systemBlue
             fg = .white
+            shadow = UIColor(red: 0.03, green: 0.34, blue: 0.70, alpha: 1)
         } else if style == .letter {
-            bg = pressed
-                ? dyn(UIColor(white: 0.68, alpha: 1), UIColor(white: 0.30, alpha: 1))
-                : dyn(UIColor.white, UIColor(white: 0.42, alpha: 1))
+            if dark {
+                bg = pressed ? UIColor(white: 0.30, alpha: 1) : UIColor(white: 0.42, alpha: 1)
+            } else {
+                bg = pressed ? UIColor(red: 0.68, green: 0.70, blue: 0.74, alpha: 1) : UIColor.white
+            }
         } else {
-            bg = pressed
-                ? dyn(UIColor.white, UIColor(white: 0.42, alpha: 1))
-                : dyn(UIColor(red: 0.67, green: 0.70, blue: 0.73, alpha: 1), UIColor(white: 0.28, alpha: 1))
+            if dark {
+                bg = pressed ? UIColor(white: 0.42, alpha: 1) : UIColor(white: 0.28, alpha: 1)
+            } else {
+                bg = pressed ? UIColor.white : UIColor(red: 0.67, green: 0.70, blue: 0.73, alpha: 1)
+            }
         }
         backgroundColor = bg
         label.textColor = fg
         icon.tintColor = fg
+        layer.shadowColor = shadow.cgColor
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateColors()
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
