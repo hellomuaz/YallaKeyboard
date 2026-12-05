@@ -55,6 +55,11 @@ final class KeyboardViewController: UIInputViewController {
     private let grid = GridView()
     private let panel = UIView()
     private var toggleKey: KeyView!
+    private let lockView = UIView()
+    private let lockLabel = UILabel()
+    private var lockGlobe: KeyView!
+    private var lockCopy: KeyView!
+    private var lockRefresh: KeyView!
 
     private let alphaLabel = makeLabel("AutoAlpha")
     private let numLabel = makeLabel("AutoNum")
@@ -65,6 +70,11 @@ final class KeyboardViewController: UIInputViewController {
     private let swNum = UISwitch()
     private let delaySlider = UISlider()
     private let heightSlider = UISlider()
+
+        override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshLock(force: true)
+    }
 
     // MARK: - Setup
 
@@ -85,6 +95,7 @@ final class KeyboardViewController: UIInputViewController {
         toggleKey.isActive = st.panelOpen
         toggleKey.onDown = { [weak self] in self?.togglePanel() }
         view.addSubview(toggleKey)
+        setupLock()
 
         heightC = view.heightAnchor.constraint(equalToConstant: 250)
         heightC.priority = UILayoutPriority(999)
@@ -158,6 +169,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+                layoutLock()
         let W = view.bounds.width
 
         toggleKey.frame = CGRect(x: 6, y: 3, width: 36, height: 26)
@@ -368,6 +380,82 @@ final class KeyboardViewController: UIInputViewController {
         while n < 40, let b = p.documentContextBeforeInput, !b.isEmpty {
             for _ in 0..<b.count { p.deleteBackward() }
             n += 1
+        }
+    }
+}
+
+
+extension KeyboardViewController {
+
+    fileprivate func setupLock() {
+        lockView.backgroundColor = UIColor {
+            $0.userInterfaceStyle == .dark
+                ? UIColor(white: 0.12, alpha: 1)
+                : UIColor(red: 0.82, green: 0.84, blue: 0.86, alpha: 1)
+        }
+        lockLabel.numberOfLines = 0
+        lockLabel.textAlignment = .center
+        lockLabel.textColor = .label
+        lockLabel.font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        lockLabel.adjustsFontSizeToFitWidth = true
+        lockLabel.minimumScaleFactor = 0.6
+        lockView.addSubview(lockLabel)
+
+        lockGlobe = KeyView(title: "", symbol: "globe", style: .special)
+        lockGlobe.onDown = { [weak self] in self?.advanceToNextInputMode() }
+        lockView.addSubview(lockGlobe)
+
+        lockCopy = KeyView(title: "Copy ID", style: .special)
+        lockCopy.onDown = { [weak self] in
+            guard let self = self else { return }
+            if self.hasFullAccess {
+                UIPasteboard.general.string = KBLock.shared.deviceID
+                self.lockLabel.text = "ID copy ho gayi: " + KBLock.shared.deviceID
+            }
+        }
+        lockView.addSubview(lockCopy)
+
+        lockRefresh = KeyView(title: "Refresh", style: .accent)
+        lockRefresh.onDown = { [weak self] in
+            self?.lockLabel.text = "Check ho raha hai..."
+            self?.refreshLock(force: true)
+        }
+        lockView.addSubview(lockRefresh)
+
+        view.addSubview(lockView)
+        applyLock()
+    }
+
+    fileprivate func layoutLock() {
+        let W = view.bounds.width
+        let H = view.bounds.height
+        lockView.frame = view.bounds
+        view.bringSubviewToFront(lockView)
+        lockLabel.frame = CGRect(x: 12, y: 8, width: W - 24, height: max(H - 70, 40))
+        let y = max(H - 54, 0)
+        lockGlobe.frame = CGRect(x: 8, y: y, width: 56, height: 44)
+        let each = (W - 80 - 8) / 2
+        lockCopy.frame = CGRect(x: 72, y: y, width: each, height: 44)
+        lockRefresh.frame = CGRect(x: 72 + each + 8, y: y, width: each, height: 44)
+    }
+
+    fileprivate func refreshLock(force: Bool) {
+        applyLock()
+        guard hasFullAccess else { return }
+        KBLock.shared.check(force: force) { [weak self] _ in
+            self?.applyLock()
+        }
+    }
+
+    fileprivate func applyLock() {
+        let ok = KBLock.shared.isAllowed
+        lockView.isHidden = ok
+        if ok { return }
+        let id = KBLock.shared.deviceID
+        if hasFullAccess {
+            lockLabel.text = "Activation required\nDevice ID: " + id + "\nYe ID admin ko bhejen, phir Refresh dabayen"
+        } else {
+            lockLabel.text = "Activation required\nDevice ID: " + id + "\nSettings > Keyboards > Yalla Keyboard mein Allow Full Access ON karen"
         }
     }
 }
